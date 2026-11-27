@@ -1,6 +1,6 @@
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
-from publication.drafts import canonical_submission, parse_drafts
+from publication.drafts import answer_payload, canonical_submission, parse_drafts
 from publication.eligibility import bundle_session, classify_draft
 from publication.receipts import SubmissionReceipt, find_submission_receipt, save_submission_receipt
 from wire import Fault
@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS published_answers (
     submission_id TEXT NOT NULL,
     sequence INTEGER NOT NULL,
     text TEXT NOT NULL,
+    original_question_id TEXT,
+    refile_id TEXT,
     PRIMARY KEY (session_id, question_id),
     UNIQUE (session_id, sequence),
     FOREIGN KEY (bundle_id, session_id) REFERENCES publication_bundles(bundle_id, session_id)
@@ -30,6 +32,8 @@ class PublishedAnswer:
     submission_id: str
     sequence: int
     text: str
+    original_question_id: str | None = None
+    refile_id: str | None = None
 
 
 def find_publication(db, session_id, question_id):
@@ -38,9 +42,33 @@ def find_publication(db, session_id, question_id):
     return PublishedAnswer(**dict(row)) if row is not None else None
 
 
+def find_publication_by_sequence(db, session_id, sequence):
+    row = db.execute('SELECT * FROM published_answers WHERE session_id = ? AND sequence = ?',
+                     (session_id, sequence)).fetchone()
+    return PublishedAnswer(**dict(row)) if row is not None else None
+
+
+def next_sequence(db, session_id):
+    return db.execute('SELECT COALESCE(MAX(sequence), 0) + 1 FROM published_answers WHERE session_id = ?',
+                      (session_id,)).fetchone()[0]
+
+
 def list_publications(db, session_id):
     rows = db.execute('SELECT * FROM published_answers WHERE session_id = ? ORDER BY sequence', (session_id,))
     return [PublishedAnswer(**dict(row)) for row in rows]
+
+
+def publication_view(db, session_id):
+    """Current-attribution view; refiled sessions gain original_question_id/refile_id markers."""
+    answers = list_publications(db, session_id)
+    refiled = db.execute('SELECT 1 FROM refiles WHERE session_id = ? LIMIT 1', (session_id,)).fetchone() is not None
+    view = []
+    for answer in answers:
+        item = answer_payload(answer)
+        if refiled and 'original_question_id' not in item:
+            item['original_question_id'] = answer.question_id
+        view.append(item)
+    return view
 
 
 def commit_submission(db, bundle_id, responder, submission_id, draft_data):
@@ -64,9 +92,12 @@ def commit_submission(db, bundle_id, responder, submission_id, draft_data):
         sequence += 1
         answer = PublishedAnswer(session_id, draft.question_id, bundle_id, responder, submission_id,
                                  sequence, draft.text)
-        db.execute('INSERT INTO published_answers VALUES (?, ?, ?, ?, ?, ?, ?)',
-                   (session_id, draft.question_id, bundle_id, responder, submission_id, sequence, draft.text))
-        outcomes.append({'question_id': draft.question_id, 'status': 'published', 'answer': asdict(answer)})
+        db.execute('''
+            INSERT INTO published_answers
+            (session_id, question_id, bundle_id, responder, submission_id, sequence, text)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (session_id, draft.question_id, bundle_id, responder, submission_id, sequence, draft.text))
+        outcomes.append({'question_id': draft.question_id, 'status': 'published', 'answer': answer_payload(answer)})
     result = {'session_id': session_id, 'bundle_id': bundle_id, 'responder': responder,
               'submission_id': submission_id, 'outcomes': outcomes}
     save_submission_receipt(db, SubmissionReceipt(session_id, submission_id, params, result))

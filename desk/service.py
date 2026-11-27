@@ -1,4 +1,5 @@
 import argparse
+import json
 from dataclasses import asdict
 
 from agenda.groups import create_bundle
@@ -6,8 +7,9 @@ from agenda.preview import build_bundle_preview
 from desk.assignments import begin_assignment, find_desk_operation
 from desk.reassignment import begin_reassignment
 from desk.reconcile import apply_publication_results, reconcile_operation
+from desk.refile import apply_refiles, refiled_questions
 from desk.store import desk_transaction, initialize_desk
-from desk.worklist import get_worklist
+from desk.worklist import find_pending_operations, get_worklist
 from questions.intake import accept_question, get_question
 from questions.listing import list_questions
 from questions.sessions import enable_session, get_session
@@ -41,6 +43,12 @@ class PublicationClient:
         if reply.get('session_id') != session_id or not isinstance(reply.get('answers'), list):
             raise Unreachable('invalid publication view')
         return reply['answers']
+
+    def read_refiles(self, session_id):
+        reply = self._call('/internal/refiles', {'session_id': session_id})
+        if reply.get('session_id') != session_id or not isinstance(reply.get('refiles'), list):
+            raise Unreachable('invalid refile view')
+        return reply['refiles']
 
 
 class DeskApplication:
@@ -111,6 +119,12 @@ class DeskApplication:
                                            text(data['new_responder'], 'new_responder'))
         return self._drive(operation, self.publication.apply_reassignment)
 
+    def _sync_refiles(self, db, session_id):
+        try:
+            apply_refiles(db, session_id, self.publication.read_refiles(session_id))
+        except Unreachable:
+            pass
+
     def _drive(self, operation, send):
         if operation.result is not None:
             return operation.view()
@@ -119,6 +133,7 @@ class DeskApplication:
         except Unreachable:
             envelope = None
         with desk_transaction(self.database) as db:
+            self._sync_refiles(db, operation.session_id)
             return reconcile_operation(db, operation, envelope).view()
 
     def _operation_view(self, session_id, operation_id):
@@ -134,6 +149,7 @@ class DeskApplication:
         except Unreachable:
             envelope = None
         with desk_transaction(self.database) as db:
+            self._sync_refiles(db, session_id)
             return reconcile_operation(db, operation, envelope).view()
 
     def _worklist(self, data):
@@ -151,15 +167,40 @@ class DeskApplication:
             except Unreachable:
                 checked = False
             else:
+                try:
+                    apply_refiles(db, session_id, self.publication.read_refiles(session_id))
+                except Unreachable:
+                    pass
                 apply_publication_results(db, session_id, answers)
+                # A verified refile retires the old assignments; settle any reassignment
+                # still open on those questions so the host can clear them, while other
+                # pending operations keep waiting for an explicit by-number lookup.
+                touched = refiled_questions(db, session_id)
+                if touched:
+                    for row in find_pending_operations(db, session_id):
+                        if row['kind'] != 'reassign':
+                            continue
+                        command = json.loads(row['command'])
+                        if command.get('question_id') not in touched:
+                            continue
+                        operation = find_desk_operation(db, session_id, row['operation_id'])
+                        try:
+                            envelope = self.publication.read_operation(session_id, row['operation_id'])
+                        except Unreachable:
+                            continue
+                        reconcile_operation(db, operation, envelope)
                 checked = True
             items = [asdict(item) for item in get_worklist(db, session_id, responder)]
+            for item in items:
+                if item['refile_id'] is None:
+                    item.pop('refile_id')
             return {'items': items, 'publication_checked': checked}
 
     def _close(self, data):
         fields(data, ('session_id',))
         with desk_transaction(self.database) as db:
-            record = close_session(db, text(data['session_id'], 'session_id'), self.publication.read_publications)
+            record = close_session(db, text(data['session_id'], 'session_id'),
+                                   self.publication.read_publications, self.publication.read_refiles)
             return record.directory()
 
     def _lookup(self, data):

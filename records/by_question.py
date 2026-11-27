@@ -4,7 +4,7 @@ from wire import Fault
 
 
 def build_question_index(feed):
-    return {entry.question_id: asdict(entry) for entry in feed}
+    return {entry.question_id: entry.as_entry() for entry in feed}
 
 
 def list_unanswered(questions, index):

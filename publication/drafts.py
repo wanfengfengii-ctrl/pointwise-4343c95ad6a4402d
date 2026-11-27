@@ -9,6 +9,14 @@ class AnswerDraft:
     text: str
 
 
+def answer_payload(answer):
+    payload = asdict(answer)
+    if getattr(answer, 'original_question_id', None) is None:
+        payload.pop('original_question_id', None)
+        payload.pop('refile_id', None)
+    return payload
+
+
 def parse_drafts(value):
     if not isinstance(value, list) or not value:
         raise Fault(400, 'invalid_drafts')

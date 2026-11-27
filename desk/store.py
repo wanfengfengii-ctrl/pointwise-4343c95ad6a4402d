@@ -11,11 +11,11 @@ def open_desk_database(path):
 
 def initialize_desk(path):
     from agenda import groups, membership, topics
-    from desk import assignments
+    from desk import assignments, refile
     from questions import intake, receipts, sessions
     from records import receipts as records
 
-    owners = (sessions, intake, receipts, topics, groups, membership, assignments, records)
+    owners = (sessions, intake, receipts, topics, groups, membership, assignments, refile, records)
     schema = '\n'.join(owner.SCHEMA for owner in owners)
     with closing(open_desk_database(path)) as db:
         db.executescript('BEGIN IMMEDIATE;\n' + schema + '\nCOMMIT;')

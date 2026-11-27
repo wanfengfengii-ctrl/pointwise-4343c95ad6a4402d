@@ -1,5 +1,4 @@
-from dataclasses import asdict
-
+from publication.drafts import answer_payload
 from publication.receipts import find_assignment_receipt, save_assignment_receipt
 from wire import Fault
 
@@ -14,6 +13,7 @@ CREATE TABLE IF NOT EXISTS eligibility (
     question_id TEXT NOT NULL,
     bundle_id TEXT NOT NULL,
     responder TEXT NOT NULL,
+    retired INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, question_id),
     FOREIGN KEY (bundle_id, session_id) REFERENCES publication_bundles(bundle_id, session_id)
 );
@@ -28,8 +28,10 @@ def bundle_session(db, bundle_id):
 
 
 def _seat(db, session_id, bundle_id, question_id):
-    return db.execute('SELECT responder FROM eligibility WHERE session_id = ? AND bundle_id = ? AND question_id = ?',
-                      (session_id, bundle_id, question_id)).fetchone()
+    return db.execute('''
+        SELECT session_id, question_id, bundle_id, responder, retired
+        FROM eligibility WHERE session_id = ? AND bundle_id = ? AND question_id = ?
+    ''', (session_id, bundle_id, question_id)).fetchone()
 
 
 def _previous(db, kind, command):
@@ -53,7 +55,7 @@ def register_bundle_assignment(db, command):
         if registered is not None:
             raise Fault(409, 'question_already_assigned', question_id=question_id)
     db.execute('INSERT INTO publication_bundles VALUES (?, ?)', (bundle_id, session_id))
-    db.executemany('INSERT INTO eligibility VALUES (?, ?, ?, ?)',
+    db.executemany('INSERT INTO eligibility (session_id, question_id, bundle_id, responder) VALUES (?, ?, ?, ?)',
                    [(session_id, question_id, bundle_id, command['responder'])
                     for question_id in command['question_ids']])
     return save_assignment_receipt(db, 'assign', command, {'status': 'assigned', **command})
@@ -64,12 +66,16 @@ def resolve_reassignment(db, command, find_publication):
     if previous is not None:
         return previous
     session_id, bundle_id, question_id = (command[key] for key in ('session_id', 'bundle_id', 'question_id'))
-    if _seat(db, session_id, bundle_id, question_id) is None:
+    seat = _seat(db, session_id, bundle_id, question_id)
+    if seat is None:
         raise Fault(404, 'assignment_not_found')
     result = {key: command[key] for key in ('session_id', 'bundle_id', 'question_id', 'operation_id')}
+    if seat['retired'] == 1:
+        result.update(status='retired')
+        return save_assignment_receipt(db, 'reassign', command, result)
     answer = find_publication(db, session_id, question_id)
     if answer is not None:
-        result.update(status='answered', responder=answer.responder, answer=asdict(answer))
+        result.update(status='answered', responder=answer.responder, answer=answer_payload(answer))
     else:
         responder = command['new_responder']
         db.execute('UPDATE eligibility SET responder = ? WHERE session_id = ? AND question_id = ? AND bundle_id = ?',
@@ -84,6 +90,6 @@ def classify_draft(db, session_id, bundle_id, responder, question_id, publicatio
         return 'outside_bundle'
     if publication is not None:
         return 'already_published'
-    if seat['responder'] != responder:
+    if seat['retired'] == 1 or seat['responder'] != responder:
         return 'ineligible'
     return None

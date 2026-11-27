@@ -12,10 +12,12 @@ def apply_publication_results(db, session_id, answers):
         if not isinstance(question_id, str) or not isinstance(bundle_id, str):
             continue
         if matches_answer(answer, session_id, question_id, bundle_id):
+            # The answer's bundle records where it was actually issued; the work order
+            # keeps the question's own original bundle, so match on session and question.
             db.execute('''
                 UPDATE assignments SET answer = ?, responder = ? WHERE session_id = ?
-                AND question_id = ? AND bundle_id = ? AND answer IS NULL
-            ''', (canonical(answer), answer['responder'], session_id, question_id, bundle_id))
+                AND question_id = ? AND answer IS NULL
+            ''', (canonical(answer), answer['responder'], session_id, question_id))
 
 
 def reconcile_operation(db, operation, envelope):

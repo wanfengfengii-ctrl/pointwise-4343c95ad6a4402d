@@ -57,6 +57,14 @@ def settle_reassignment(db, operation, result):
     scope = ('session_id', 'question_id', 'bundle_id', 'operation_id')
     if any(result.get(key) != command[key] for key in scope):
         return
+    # A refile retires the old assignment; a late old receipt only clears that operation.
+    retired = db.execute('''
+        SELECT 1 FROM desk_refiles WHERE session_id = ?
+        AND ? IN (source_question_id, target_question_id)
+    ''', (command['session_id'], command['question_id'])).fetchone()
+    if retired is not None:
+        finalize_operation(db, operation, result)
+        return
     target = (command['session_id'], command['question_id'], command['bundle_id'])
     if result.get('status') == 'reassigned' and result.get('responder') == command['new_responder']:
         db.execute('''
