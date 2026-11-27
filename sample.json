@@ -1,0 +1,19 @@
+{
+  "session": {
+    "session_id": "QH01",
+    "name": "青禾社区公益讲座",
+    "enablement": {"desk": "入口志愿台"}
+  },
+  "questions": [
+    {"receipt_id": "r01", "text": "如何报名下期讲座？"},
+    {"receipt_id": "r02", "text": "如何报名下期讲座？"},
+    {"receipt_id": "r03", "text": "讲义能否带走？"}
+  ],
+  "topic": {"topic_id": "next", "title": "下期活动与讲义"},
+  "responders": {"initial": "甲", "replacement": "乙"},
+  "draft_text": {
+    "old_A": "可在北门咨询。",
+    "old_B": "下期报名请到社区服务台。",
+    "new_A": "周五开放登记，携带本次纸质回执即可。"
+  }
+}
